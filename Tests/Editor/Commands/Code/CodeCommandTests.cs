@@ -116,6 +116,43 @@ namespace AIBridge.Editor.Tests
         }
 
         [Test]
+        public void Execute_DryRun_CompilesWithoutExecutingSource()
+        {
+            var settings = AIBridgeProjectSettings.Instance;
+            var previousEnabled = settings.EnableCodeExecution;
+            var previousAccepted = settings.CodeExecutionRiskAccepted;
+            settings.EnableCodeExecution = true;
+            settings.CodeExecutionRiskAccepted = true;
+
+            try
+            {
+                var result = new CodeCommand().Execute(new CommandRequest
+                {
+                    id = "code-dry-run-test",
+                    type = "code",
+                    @params = new Dictionary<string, object>
+                    {
+                        { "action", "execute" },
+                        { "code", "throw new Exception(\"dry-run executed\");" },
+                        { "dry-run", true }
+                    }
+                });
+
+                Assert.That(result, Is.Not.Null);
+                Assert.That(result.success, Is.True, AIBridgeJson.Serialize(result, true));
+                var json = AIBridgeJson.Serialize(result.data, true);
+                StringAssert.Contains("\"status\": \"validated\"", json);
+                StringAssert.DoesNotContain("\"returnValue\"", json);
+                StringAssert.DoesNotContain("dry-run executed", json);
+            }
+            finally
+            {
+                settings.EnableCodeExecution = previousEnabled;
+                settings.CodeExecutionRiskAccepted = previousAccepted;
+            }
+        }
+
+        [Test]
         public void Execute_WhenRiskNotAccepted_ReturnsSettingsFailureEvenWithCliAllow()
         {
             var settings = AIBridgeProjectSettings.Instance;
@@ -298,6 +335,31 @@ namespace AIBridge.Editor.Tests
             CollectionAssert.Contains(
                 candidates,
                 Path.Combine(contentsPath, "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn", "csc.exe"));
+        }
+
+        [Test]
+        public void GetCompilerCandidatePaths_FindsSdkRoslynInDescendingVersionOrder()
+        {
+            var contentsPath = Path.Combine(Path.GetTempPath(), "AIBridgeCodeCommandTests", Guid.NewGuid().ToString("N"));
+            var sdkRoot = Path.Combine(contentsPath, "DotNetSdk", "sdk");
+            var older = Path.Combine(sdkRoot, "8.0.9", "Roslyn", "bincore", "csc.dll");
+            var newer = Path.Combine(sdkRoot, "8.0.10", "Roslyn", "bincore", "csc.dll");
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(older));
+                Directory.CreateDirectory(Path.GetDirectoryName(newer));
+                Directory.CreateDirectory(Path.Combine(sdkRoot, "9.0.0"));
+                File.WriteAllText(older, string.Empty);
+                File.WriteAllText(newer, string.Empty);
+                var candidates = CodeCommand.GetCompilerCandidatePaths(contentsPath);
+                Assert.That(candidates[2], Is.EqualTo(newer));
+                Assert.That(candidates[3], Is.EqualTo(older));
+                Assert.That(candidates.Length, Is.EqualTo(6));
+            }
+            finally
+            {
+                if (Directory.Exists(contentsPath)) Directory.Delete(contentsPath, true);
+            }
         }
 
         [Test]

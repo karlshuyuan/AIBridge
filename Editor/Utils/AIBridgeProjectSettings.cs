@@ -99,13 +99,6 @@ namespace AIBridge.Editor
         }
 
         [Serializable]
-        internal sealed class AssistantWorkflowPromptEntry
-        {
-            public string TargetId;
-            public string PromptPrefix = string.Empty;
-        }
-
-        [Serializable]
         internal sealed class WorkflowUiSettingsData
         {
             public bool EnableImplementationBranch = DefaultWorkflowImplementationBranchEnabled;
@@ -117,7 +110,6 @@ namespace AIBridge.Editor
             public bool PreferRuntimeEvidence = DefaultWorkflowPreferRuntimeEvidence;
             public bool PreferCodeIndexGuidance = DefaultWorkflowPreferCodeIndexGuidance;
             public string SharedPromptPrefix = DefaultWorkflowSharedPromptPrefix;
-            public List<AssistantWorkflowPromptEntry> AssistantPromptPrefixes = new List<AssistantWorkflowPromptEntry>();
         }
 
         [Serializable]
@@ -127,9 +119,10 @@ namespace AIBridge.Editor
             public int RetentionDays = DefaultCacheCleanupRetentionDays;
         }
 
-        public const int CurrentDataVersion = 19;
+        public const int CurrentDataVersion = 20;
         public const string DefaultEditorLanguage = "English";
         public const string LegacySharedSkillRootDirectory = ".skills";
+        public const string CanonicalSharedSkillRootDirectory = ".aibridge/skills";
         public const string DefaultSkillRootDirectory = "";
         public const int DefaultGifFrameCount = 50;
         public const int DefaultGifFps = 20;
@@ -186,6 +179,8 @@ namespace AIBridge.Editor
         [SerializeField] private bool debugLogging;
         [SerializeField] private string editorLanguage = DefaultEditorLanguage;
         [SerializeField] private bool editorLanguageInitialized;
+        [SerializeField] private bool onboardingCompleted;
+        [SerializeField] private int onboardingVersion;
         [SerializeField] private string skillRootDirectory = DefaultSkillRootDirectory;
         [SerializeField] private string scriptDirectory = DefaultScriptDirectory;
         [SerializeField] private GifRecorderSettingsData gifRecorder = new GifRecorderSettingsData();
@@ -245,6 +240,18 @@ namespace AIBridge.Editor
             set { editorLanguageInitialized = value; }
         }
 
+        public bool OnboardingCompleted
+        {
+            get { return onboardingCompleted; }
+            set { onboardingCompleted = value; }
+        }
+
+        public int OnboardingVersion
+        {
+            get { return onboardingVersion; }
+            set { onboardingVersion = value; }
+        }
+
         public string ScriptDirectory
         {
             get { return string.IsNullOrEmpty(scriptDirectory) ? DefaultScriptDirectory : scriptDirectory; }
@@ -274,6 +281,17 @@ namespace AIBridge.Editor
 
                 skillRootDirectory = IsValidSkillRootDirectory(normalized) ? normalized : DefaultSkillRootDirectory;
             }
+        }
+
+        /// <summary>
+        /// 项目内唯一 Skill 实体根：自定义目录优先，否则使用 canonical `.aibridge/skills`。
+        /// </summary>
+        public static string ResolveSharedSkillRootDirectory()
+        {
+            var customSkillRootDirectory = Instance.SkillRootDirectory;
+            return string.IsNullOrEmpty(customSkillRootDirectory)
+                ? CanonicalSharedSkillRootDirectory
+                : customSkillRootDirectory;
         }
 
         public GifRecorderSettingsData GifRecorder
@@ -494,11 +512,6 @@ namespace AIBridge.Editor
                 if (workflowUi.SharedPromptPrefix == null)
                 {
                     workflowUi.SharedPromptPrefix = DefaultWorkflowSharedPromptPrefix;
-                }
-
-                if (workflowUi.AssistantPromptPrefixes == null)
-                {
-                    workflowUi.AssistantPromptPrefixes = new List<AssistantWorkflowPromptEntry>();
                 }
 
                 return workflowUi;
@@ -726,86 +739,6 @@ namespace AIBridge.Editor
             return false;
         }
 
-        public bool TryGetWorkflowAssistantPromptPrefix(string targetId, out string promptPrefix)
-        {
-            promptPrefix = string.Empty;
-            if (string.IsNullOrEmpty(targetId))
-            {
-                return false;
-            }
-
-            var entries = WorkflowUi.AssistantPromptPrefixes;
-            for (var i = 0; i < entries.Count; i++)
-            {
-                var entry = entries[i];
-                if (entry != null && entry.TargetId == targetId)
-                {
-                    promptPrefix = entry.PromptPrefix ?? string.Empty;
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        public bool SetWorkflowAssistantPromptPrefix(string targetId, string promptPrefix)
-        {
-            if (string.IsNullOrEmpty(targetId))
-            {
-                return false;
-            }
-
-            var normalized = promptPrefix ?? string.Empty;
-            if (string.IsNullOrEmpty(normalized))
-            {
-                return ClearWorkflowAssistantPromptPrefix(targetId);
-            }
-
-            var entries = WorkflowUi.AssistantPromptPrefixes;
-            for (var i = 0; i < entries.Count; i++)
-            {
-                var entry = entries[i];
-                if (entry != null && entry.TargetId == targetId)
-                {
-                    if ((entry.PromptPrefix ?? string.Empty) == normalized)
-                    {
-                        return false;
-                    }
-
-                    entry.PromptPrefix = normalized;
-                    return true;
-                }
-            }
-
-            entries.Add(new AssistantWorkflowPromptEntry
-            {
-                TargetId = targetId,
-                PromptPrefix = normalized
-            });
-            return true;
-        }
-
-        public bool ClearWorkflowAssistantPromptPrefix(string targetId)
-        {
-            if (string.IsNullOrEmpty(targetId))
-            {
-                return false;
-            }
-
-            var entries = WorkflowUi.AssistantPromptPrefixes;
-            for (var i = entries.Count - 1; i >= 0; i--)
-            {
-                var entry = entries[i];
-                if (entry != null && entry.TargetId == targetId)
-                {
-                    entries.RemoveAt(i);
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
         private static string NormalizeSkillRootDirectory(string value)
         {
             if (string.IsNullOrWhiteSpace(value))
@@ -978,15 +911,16 @@ namespace AIBridge.Editor
                 cacheCleanup.RetentionDays = DefaultCacheCleanupRetentionDays;
             }
 
+            if (dataVersion < 20 && editorLanguageInitialized)
+            {
+                // 老工程已经完成过语言选择，升级后不再弹出首次设置向导，避免打扰。
+                onboardingCompleted = true;
+            }
+
             workflowUi.DefaultValidationLevel = NormalizeWorkflowValidationLevel(workflowUi.DefaultValidationLevel);
             if (workflowUi.SharedPromptPrefix == null)
             {
                 workflowUi.SharedPromptPrefix = DefaultWorkflowSharedPromptPrefix;
-            }
-
-            if (workflowUi.AssistantPromptPrefixes == null)
-            {
-                workflowUi.AssistantPromptPrefixes = new List<AssistantWorkflowPromptEntry>();
             }
 
             cacheCleanup.RetentionDays = AIBridgeCacheCleanup.ClampRetentionDays(cacheCleanup.RetentionDays);
